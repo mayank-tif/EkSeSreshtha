@@ -307,8 +307,8 @@ function buildTopbar({ title, breadcrumbs = [] }) {
     return `
         <header class="topbar">
             <div class="topbar-left">
-                <!-- Mobile menu toggle - only shows on small screens -->
-                <button class="topbar-toggle" onclick="openSidebar()" aria-label="Open menu">
+                <!-- Toggle navigation on desktop and mobile. -->
+                <button type="button" class="topbar-toggle" onclick="toggleSidebar()" aria-label="Toggle menu">
                     ${ICONS.menu}
                 </button>
                 <div>
@@ -386,6 +386,17 @@ function toggleSubmenu(btn) {
     if (item) {
         item.classList.toggle('open');
     }
+}
+
+/**
+ * Toggles the desktop sidebar or mobile drawer.
+ */
+function toggleSidebar() {
+    const shell = document.querySelector('.app-shell');
+    if (!shell) return;
+
+    const mobile = window.matchMedia('(max-width: 1024px)').matches;
+    shell.classList.toggle(mobile ? 'sidebar-open' : 'sidebar-hidden');
 }
 
 /**

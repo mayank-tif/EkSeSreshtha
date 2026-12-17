@@ -43,6 +43,14 @@
     color: var(--danger);
 }
 
+.row-action-btn.success {
+    color: var(--success);
+}
+.row-action-btn.success:hover {
+    background-color: var(--success-light);
+    color: var(--success);
+}
+
 .row-action-btn.view {
     color: var(--info);
 }

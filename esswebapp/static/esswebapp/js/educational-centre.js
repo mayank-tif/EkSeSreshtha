@@ -14,14 +14,17 @@ const state = {
     search: '',
     locationStatus: '',      // '' = all, otherwise VERIFIED / PENDING
     regionalAdminId: '',     // '' = all, otherwise RA user ID
+    centreStatus: '',        // '' = all, otherwise 'Active' / 'Inactive'
     editingId: null
 };
 
 // ── DOM References ────────────────────────────────────────────────
 const els = {
     get search() { return document.getElementById('centre-search'); },
+    get statusFilter() { return document.getElementById('centre-status-filter'); },
     get locationFilter() { return document.getElementById('centre-location-filter'); },
     get raFilter() { return document.getElementById('centre-ra-filter'); },
+    get exportBtn() { return document.getElementById('export-centres-btn'); },
     get tbody() { return document.getElementById('centre-tbody'); },
     get count() { return document.getElementById('centre-count'); },
     get pagination() { return document.getElementById('centre-pagination'); },
@@ -92,6 +95,15 @@ function bindEvents() {
     // Form submit
     if (els.form) els.form.addEventListener('submit', handleFormSubmit);
 
+    // Status filter (active/inactive)
+    if (els.statusFilter) {
+        els.statusFilter.addEventListener('change', () => {
+            state.page = 1;
+            state.centreStatus = els.statusFilter.value || '';
+            fetchAndRender();
+        });
+    }
+
     // Location verification filter (default empty = every centre)
     if (els.locationFilter) {
         els.locationFilter.addEventListener('change', () => {
@@ -110,6 +122,11 @@ function bindEvents() {
         });
     }
 
+    // Export button
+    if (els.exportBtn) {
+        els.exportBtn.addEventListener('click', exportCentres);
+    }
+
     // Add button opens modal
     if (els.addBtn) els.addBtn.addEventListener('click', openAddModal);
 
@@ -121,7 +138,7 @@ function bindEvents() {
         });
     });
 
-    // Event delegation for edit/view/delete buttons
+    // Event delegation for edit/view/delete/activate buttons
     document.addEventListener('click', async (e) => {
         // Edit button
         const editBtn = e.target.closest('.btn-edit');
@@ -139,13 +156,24 @@ function bindEvents() {
             return;
         }
 
-        // Delete button
+        // Delete button (deactivate)
         const deleteBtn = e.target.closest('.btn-delete');
         if (deleteBtn) {
             const id = parseInt(deleteBtn.dataset.id, 10);
             const name = deleteBtn.dataset.name;
             if (confirm(`Deactivate centre "${name}"? This will deactivate the centre.`)) {
                 await deleteCenter(id);
+            }
+            return;
+        }
+
+        // Activate button
+        const activateBtn = e.target.closest('.btn-activate');
+        if (activateBtn) {
+            const id = parseInt(activateBtn.dataset.id, 10);
+            const name = activateBtn.dataset.name;
+            if (confirm(`Activate centre "${name}"? This will make the centre active.`)) {
+                await activateCenter(id);
             }
             return;
         }
@@ -553,6 +581,7 @@ async function fetchAndRender() {
         });
         if (state.locationStatus) params.set('location_status', state.locationStatus);
         if (state.regionalAdminId) params.set('regional_admin', state.regionalAdminId);
+        if (state.centreStatus) params.set('status', state.centreStatus);
 
         const url = getUrl('centres') + '?' + params.toString();
         console.log('Fetching URL:', url);
@@ -606,6 +635,7 @@ function renderTable(items) {
 
     els.tbody.innerHTML = items.map((c, i) => {
         const rowNum = (state.page - 1) * state.pageSize + i + 1;
+        const isActive = c.status === 'Active';
         return `
             <tr>
                 <td class="row-index">${rowNum}</td>
@@ -615,7 +645,7 @@ function renderTable(items) {
                 <td>${escapeHtml(c.assigned_teacher_name || 'Unassigned')}</td>
                 <td><span class="count-pill">${c.student_count || 0}</span></td>
                 <td>${c.started_date ? formatDate(c.started_date) : '—'}</td>
-                <td><span class="status-badge ${c.status === 'Active' ? 'status-active' : 'status-inactive'}">${c.status || '—'}</span></td>
+                <td><span class="status-badge ${isActive ? 'status-active' : 'status-inactive'}">${c.status || '—'}</span></td>
                 <td>${locationBadge(c.location_status)}</td>
                 <td>${c.location_verified_at ? formatDate(c.location_verified_at) : '—'}</td>
                 <td>${escapeHtml(c.location_verified_by_name || '—')}</td>
@@ -627,9 +657,13 @@ function renderTable(items) {
                         <button class="row-action-btn btn-edit" data-id="${c.id}" title="Edit">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                         </button>
-                        <button class="row-action-btn danger btn-delete" data-id="${c.id}" data-name="${escapeHtml(c.center_name)}" title="Deactivate">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/></svg>
-                        </button>
+                        ${isActive
+                            ? `<button class="row-action-btn danger btn-delete" data-id="${c.id}" data-name="${escapeHtml(c.center_name)}" title="Deactivate">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/></svg>
+                            </button>`
+                            : `<button class="row-action-btn success btn-activate" data-id="${c.id}" data-name="${escapeHtml(c.center_name)}" title="Activate">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                            </button>`}
                     </div>
                 </td>
             </tr>
@@ -894,6 +928,202 @@ async function deleteCenter(id) {
     } finally {
         hideGlobalLoader();
     }
+}
+
+// Activate a deactivated centre - calls dedicated activate endpoint
+async function activateCenter(id) {
+    showGlobalLoader();
+    try {
+        const url = getUrl('centres') + '?action=activate';
+        const res = await fetch(url, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': getCsrfToken(),
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            credentials: 'same-origin',
+            body: JSON.stringify({ id })
+        });
+        const data = await res.json();
+
+        if (res.ok) {
+            showToast('Centre activated', 'success');
+            fetchAndRender();
+        } else {
+            showToast(data.detail || 'Activate failed', 'error');
+        }
+    } catch (e) {
+        console.error('Activate error:', e);
+        showToast('Request failed', 'error');
+    } finally {
+        hideGlobalLoader();
+    }
+}
+
+// Export centres to Excel (XLSX) with formatting
+function exportCentres() {
+    // Build URL with current filters but no pagination
+    const params = new URLSearchParams({
+        page: 1,
+        page_size: 200000, // Large page size to get all records (handles future growth)
+        search: state.search
+    });
+    if (state.locationStatus) params.set('location_status', state.locationStatus);
+    if (state.regionalAdminId) params.set('regional_admin', state.regionalAdminId);
+    if (state.centreStatus) params.set('status', state.centreStatus);
+
+    const url = getUrl('centres') + '?' + params.toString();
+    
+    showGlobalLoader();
+    fetch(url, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin'
+    })
+    .then(res => res.json())
+    .then(data => {
+        const items = data.results || [];
+        if (!items.length) {
+            showToast('No centres to export', 'warning');
+            return;
+        }
+
+        // Define headers - only columns visible in UI table
+        const headers = [
+            'Centre Name',
+            'Village',
+            'Regional Admin',
+            'Assigned Teacher',
+            'Students',
+            'Started',
+            'Status',
+            'Location Status',
+            'Verified At',
+            'Verified By'
+        ];
+
+        // Convert items to rows - only UI columns
+        const rows = items.map(c => [
+            c.center_name || '',
+            c.village_name || '',
+            c.assigned_regional_admin_name || 'Unassigned',
+            c.assigned_teacher_name || 'Unassigned',
+            c.student_count || 0,
+            c.started_date ? formatDate(c.started_date) : '',
+            c.status || '',
+            c.location_status || '',
+            c.location_verified_at ? formatDate(c.location_verified_at) : '',
+            c.location_verified_by_name || ''
+        ]);
+
+        // Create workbook and worksheet
+        const wb = XLSX.utils.book_new();
+        const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+
+        // Style header row
+        const headerStyle = {
+            font: { bold: true, color: { rgb: 'FFFFFF' }, size: 12 },
+            fill: { fgColor: { rgb: '1E40AF' } }, // Blue header background
+            alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+            border: {
+                top: { style: 'thin', color: { rgb: 'FFFFFF' } },
+                bottom: { style: 'thin', color: { rgb: 'FFFFFF' } },
+                left: { style: 'thin', color: { rgb: 'FFFFFF' } },
+                right: { style: 'thin', color: { rgb: 'FFFFFF' } }
+            }
+        };
+
+        const dataStyle = {
+            alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
+            border: {
+                top: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                bottom: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                left: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                right: { style: 'thin', color: { rgb: 'E5E7EB' } }
+            }
+        };
+
+        const centerAlignStyle = {
+            ...dataStyle,
+            alignment: { horizontal: 'center', vertical: 'center', wrapText: true }
+        };
+
+        const rightAlignStyle = {
+            ...dataStyle,
+            alignment: { horizontal: 'right', vertical: 'center', wrapText: true }
+        };
+
+        // Apply header styles
+        const headerRow = 1; // 1-indexed in XLSX
+        const colCount = headers.length;
+        for (let col = 0; col < colCount; col++) {
+            const cellAddr = XLSX.utils.encode_cell({ r: headerRow - 1, c: col });
+            if (!ws[cellAddr]) ws[cellAddr] = { v: headers[col] };
+            ws[cellAddr].s = headerStyle;
+        }
+
+        // Apply data row styles with column-specific formatting
+        for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+            const excelRow = rowIdx + 2; // 1-indexed, +1 for header
+            for (let col = 0; col < colCount; col++) {
+                const cellAddr = XLSX.utils.encode_cell({ r: excelRow - 1, c: col });
+                if (!ws[cellAddr]) continue;
+                
+                // Column-specific styling
+                let style = dataStyle;
+                if (col === 4) { // Students column (index 4) - center align
+                    style = centerAlignStyle;
+                } else if (col === 5) { // Started column - center align
+                    style = centerAlignStyle;
+                } else if (col === 6 || col === 7) { // Status, Location Status - center align
+                    style = centerAlignStyle;
+                }
+                
+                ws[cellAddr].s = style;
+            }
+        }
+
+        // Auto-fit column widths based on content
+        const colWidths = headers.map((header, colIdx) => {
+            let maxWidth = header.length;
+            rows.forEach(row => {
+                const cellValue = String(row[colIdx] || '');
+                maxWidth = Math.max(maxWidth, cellValue.length);
+            });
+            // Add padding and cap at reasonable max
+            return { wch: Math.min(Math.max(maxWidth + 4, header.length + 2), 35) };
+        });
+        ws['!cols'] = colWidths;
+
+        // Freeze header row
+        ws['!freeze'] = { xSplit: 0, ySplit: 1 };
+
+        // Add worksheet to workbook
+        XLSX.utils.book_append_sheet(wb, ws, 'Educational Centres');
+
+        // Generate and download
+        const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+        const blob = new Blob([wbout], { type: 'application/octet-stream' });
+        const link = document.createElement('a');
+        const downloadUrl = URL.createObjectURL(blob);
+        const fileName = `centres_export_${new Date().toISOString().split('T')[0]}.xlsx`;
+        link.setAttribute('href', downloadUrl);
+        link.setAttribute('download', fileName);
+        link.style.visibility = 'hidden';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(downloadUrl);
+
+        showToast(`Exported ${items.length} centres to Excel`, 'success');
+    })
+    .catch(e => {
+        console.error('Export failed:', e);
+        showToast('Export failed', 'error');
+    })
+    .finally(() => {
+        hideGlobalLoader();
+    });
 }
 
 // ── Reset / Open / Close Modal ────────────────────────────────────

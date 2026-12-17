@@ -904,6 +904,40 @@
 
 
 /* ================================================================
+   SUMMARY COUNTERS HOVER TOOLTIP FIX (class-attendance-logs.html)
+   ================================================================ */
+/* Ensure summary counter tooltips appear above all other content */
+.summary-counters {
+    position: relative;
+    z-index: 1;
+}
+
+.summary-counters-card {
+    position: relative;
+}
+
+.summary-counters-card:hover {
+    z-index: 1000 !important;
+}
+
+.summary-counters-card::before,
+.summary-counters-card::after {
+    z-index: 9999 !important;
+}
+
+/* NOTE: the clipping fix for these tooltips lives in the page itself
+   (class-attendance-logs.html inline <style>), because components.css is
+   loaded AFTER this file and its `.card { overflow: hidden }` rule wins
+   on equal specificity. */
+
+#btn-export-logs:disabled {
+    opacity: 0.75;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
+}
+
+/* ================================================================
    SHARED UTILITY CLASSES (record count pill, empty state)
    Same visual language as constituency.css/students.css, duplicated
    here so pages only need attendance.css to render correctly.
@@ -1083,12 +1117,15 @@
     flex-wrap: wrap;
 }
 
-/* Left: search input with a leading icon */
+/* Left: search input with a leading icon + count badge */
 .toolbar-search {
     position: relative;
     flex: 1;
     min-width: 220px;
-    max-width: 340px;
+    max-width: 420px;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
 }
 
 .toolbar-search-icon {
@@ -1101,7 +1138,12 @@
 }
 
 .toolbar-search .form-input {
+    flex: 1;
     padding-left: 38px;
+}
+
+.toolbar-search .count-badge {
+    flex-shrink: 0;
 }
 
 /* Right: the four cascading selects + count badge */

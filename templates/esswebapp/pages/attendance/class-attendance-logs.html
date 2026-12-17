@@ -35,7 +35,40 @@
         }
         
         .logs-table {
-            min-width: 1200px;
+            min-width: 1320px;
+        }
+
+        .class-action-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            min-width: 112px;
+            padding: 7px 10px;
+            border: 1px solid #bbf7d0;
+            border-radius: 6px;
+            background: #f0fdf4;
+            color: #15803d;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s, border-color 0.2s, color 0.2s;
+        }
+
+        .class-action-btn:hover {
+            background: #dcfce7;
+            border-color: #86efac;
+            color: #166534;
+        }
+
+        .class-action-btn:disabled {
+            opacity: 0.65;
+            cursor: wait;
+        }
+
+        .class-action-empty {
+            color: #9ca3af;
+            font-size: 12px;
         }
         
         /* Summary counters */
@@ -45,6 +78,21 @@
             flex-wrap: wrap;
             margin-bottom: 16px;
             overflow: visible;
+        }
+        
+        /* The counters sit inside a .card, and components.css (loaded after
+           attendance.css) sets `.card { overflow: hidden }`. That clipped the
+           hover tooltips, which render ABOVE the card. These selectors are
+           declared in this inline <style> - which is parsed last - and use
+           !important so they always win. */
+        .card.summary-counters-wrap,
+        .card.summary-counters-wrap > .card-body {
+            overflow: visible !important;
+        }
+        
+        .card.summary-counters-wrap {
+            position: relative;
+            z-index: 2;
         }
         
         .summary-counters-card {
@@ -93,6 +141,11 @@
             font-weight: 500;
             white-space: nowrap;
             min-width: max-content;
+            /* keep the tooltip from being clipped by the viewport edge on
+               the first / last card */
+            max-width: none;
+            width: max-content;
+            overflow: visible;
         }
         
         .summary-counters-card::after {
@@ -390,10 +443,16 @@
 {% endblock %}
 
 {% block page-content %}
-<div class="page-header">
+<div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin-bottom: 24px;">
     <div class="page-header-info">
         <h1>Class Attendance Logs</h1>
         <p>View detailed logs of class sessions including attendance, timings, and location.</p>
+    </div>
+    <div class="page-header-actions" style="display: flex; gap: 8px; align-items: center;">
+        <button type="button" class="btn btn-primary" id="btn-export-logs" title="Export Class Logs">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            <span>Export</span>
+        </button>
     </div>
 </div>
 
@@ -447,7 +506,7 @@
 </div>
 
 <!-- Summary Counters -->
-<div class="card" style="margin-bottom: 16px;">
+<div class="card summary-counters-wrap" style="margin-bottom: 16px;">
     <div class="card-body" style="padding: 16px;">
         <div class="summary-counters">
             <div class="summary-counters-card" data-tooltip="Total Centres">
@@ -576,11 +635,12 @@
                         <th style="min-width: 100px;">Absent</th>
                         <th style="min-width: 150px;">Location</th>
                         <th style="min-width: 150px;">Status</th>
+                        <th style="min-width: 130px;">Action</th>
                     </tr>
                 </thead>
                 <tbody id="logs-tbody">
                     <tr>
-                        <td colspan="10" class="empty-state">
+                        <td colspan="11" class="empty-state">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                                 <path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
                             </svg>

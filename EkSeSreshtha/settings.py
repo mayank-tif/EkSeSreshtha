@@ -15,8 +15,10 @@ from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
-LOG_DIR = BASE_DIR / 'logs'
-LOG_DIR.mkdir(exist_ok=True)
+# Override on servers where the app account cannot write inside the source tree,
+# e.g. $env:DJANGO_LOG_DIR = 'C:\DjangoProj\ESS\logs'
+LOG_DIR = Path(os.getenv('DJANGO_LOG_DIR') or (BASE_DIR / 'logs'))
+LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # Quick-start development settings - unsuitable for production
@@ -203,8 +205,8 @@ LOGGING = {
     'handlers': {
         'app_file': {
             'level': 'INFO',
-            'class': 'logging.handlers.RotatingFileHandler',
-            'filename': LOG_DIR / 'app.log',
+            'class': 'logging.handlers.RotatingFileHandler', 
+            'filename': str(LOG_DIR / 'app.log'),
             'maxBytes': 1024 * 1024 * 5,
             'backupCount': 5,
             'formatter': 'verbose',
@@ -212,7 +214,7 @@ LOGGING = {
         'error_file': {
             'level': 'ERROR',
             'class': 'logging.handlers.RotatingFileHandler',
-            'filename': LOG_DIR / 'errors.log',
+            'filename': str(LOG_DIR / 'errors.log'),
             'maxBytes': 1024 * 1024 * 5,
             'backupCount': 5,
             'formatter': 'verbose',
@@ -220,7 +222,7 @@ LOGGING = {
         'daily_class_report_schedule_file': {
             'level': os.getenv('DAILY_CLASS_REPORT_SCHEDULE_LOGGING_LEVEL', 'INFO'),
             'class': 'logging.handlers.RotatingFileHandler',
-            'filename': LOG_DIR / os.getenv('DAILY_CLASS_REPORT_SCHEDULE_LOG_FILE_NAME', 'daily_class_report_scheduler.log'),
+            'filename': str(LOG_DIR / os.getenv('DAILY_CLASS_REPORT_SCHEDULE_LOG_FILE_NAME', 'daily_class_report_scheduler.log')),
             'maxBytes': 1024 * 1024 * 5,
             'backupCount': 5,
             'formatter': 'daily_class_report_schedule_formatter',

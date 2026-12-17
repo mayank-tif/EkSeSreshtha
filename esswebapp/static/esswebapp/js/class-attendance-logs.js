@@ -31,6 +31,21 @@ const state = {
 };
 
 // ── Google Maps Async Loading ─────────────────────────────────────
+// ── SheetJS Library Load Check ──────────────────────────────────
+function loadSheetJS() {
+    return new Promise((resolve, reject) => {
+        if (typeof XLSX !== 'undefined') {
+            resolve();
+            return;
+        }
+        const script = document.createElement('script');
+        script.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error('Failed to load SheetJS'));
+        document.head.appendChild(script);
+    });
+}
+
 let mapsLoaded = false;
 
 function initGoogleMaps() {
@@ -404,6 +419,12 @@ function bindEvents() {
         });
     }
     
+    // Export button
+    const exportBtn = document.getElementById('btn-export-logs');
+    if (exportBtn) {
+        exportBtn.addEventListener('click', exportClassLogs);
+    }
+    
     // Modal close buttons
     document.querySelectorAll('[data-close-modal]').forEach(btn => {
         btn.addEventListener('click', (e) => {
@@ -509,7 +530,7 @@ function renderTable(logs) {
     if (!logs || logs.length === 0) {
         els.tbody.innerHTML = `
             <tr>
-                <td colspan="10" class="empty-state">
+                <td colspan="11" class="empty-state">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                         <path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
                     </svg>
@@ -586,6 +607,13 @@ function renderTable(logs) {
             `<span class="text-muted" style="font-size: 12px;">${statusInfo.gross_hours}h</span>` : 
             '<span class="text-muted">—</span>';
         
+        const actionHtml = log.can_end ? `
+            <button type="button" class="class-action-btn" data-class-id="${classId}" onclick="endClassFromLogs(${classId}, this)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                End Class
+            </button>
+        ` : '<span class="class-action-empty">—</span>';
+
         return `
             <tr>
                 <td class="text-center">${rowNum}</td>
@@ -603,11 +631,56 @@ function renderTable(logs) {
                         <span class="status-text">${statusLabel}</span>
                     </span>
                 </td>
+                <td>
+                    ${actionHtml}
+                </td>
             </tr>
         `;
     }).join('');
     
 }
+
+window.endClassFromLogs = async function(classId, button) {
+    if (!classId || !button || button.disabled) return;
+
+    const confirmed = window.confirm(
+        'End this class? Attendance is already marked and the class will be closed.'
+    );
+    if (!confirmed) return;
+
+    const originalHtml = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner" style="width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite;"></span> Ending...';
+
+    try {
+        const response = await fetch(
+            getUrl('class-attendance-logs') + '?action=end_class',
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : ''
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ class_id: classId })
+            }
+        );
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Failed to end class');
+        }
+
+        showToast(data.message || 'Class ended successfully', 'success');
+        await fetchAndRender();
+        if (state.date) fetchHolidayAndLeaveCounts(state.date);
+    } catch (error) {
+        console.error('End class failed:', error);
+        showToast(error.message || 'Failed to end class', 'error');
+        button.disabled = false;
+        button.innerHTML = originalHtml;
+    }
+};
 
 function updatePagination(data) {
     state.totalLogs = data.count || 0;
@@ -660,7 +733,7 @@ function renderError() {
     if (!els.tbody) return;
     els.tbody.innerHTML = `
         <tr>
-            <td colspan="10" class="empty-state" style="color: #dc2626;">
+            <td colspan="11" class="empty-state" style="color: #dc2626;">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                     <circle cx="12" cy="12" r="10"></circle>
                     <line x1="12" y1="8" x2="12" y2="12"></line>
@@ -1024,6 +1097,361 @@ function initLocationMap(lat, lng) {
     } catch (e) {
         console.error('Map init failed:', e);
         canvas.innerHTML = '<div style="padding: 20px; text-align: center; color: #dc2626;">Failed to load map</div>';
+    }
+}
+
+// ── Export Function ──────────────────────────────────────────────
+async function exportClassLogs() {
+    const btn = document.getElementById('btn-export-logs');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner" style="width:16px;height:16px;border:2px solid #fff;border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite;"></span> Exporting...';
+    }
+    
+    // Snapshot the filters at click time so the export stays consistent
+    // even if the user changes filters while the export is in flight.
+    const snapshot = {
+        search: state.search,
+        date: state.date,
+        regionalAdminId: state.regionalAdminId,
+        centerId: state.centerId,
+        teacherId: state.teacherId,
+        statusFilter: state.statusFilter
+    };
+    
+    try {
+        await loadSheetJS();
+        
+        // Build common filter params from the snapshot
+        const buildParams = (action) => {
+            const params = new URLSearchParams({ action });
+            if (snapshot.search) params.append('search', snapshot.search);
+            if (snapshot.date) params.append('date', snapshot.date);
+            if (snapshot.regionalAdminId) params.append('regional_admin_id', snapshot.regionalAdminId);
+            if (snapshot.centerId) params.append('center_id', snapshot.centerId);
+            if (snapshot.teacherId) params.append('teacher_id', snapshot.teacherId);
+            if (snapshot.statusFilter) params.append('status', snapshot.statusFilter);
+            return params;
+        };
+        
+        // Fetch summary data (tiles/cards)
+        const summaryParams = buildParams('class_log_summary');
+        summaryParams.set('page_size', '1'); // summary doesn't need pagination
+        const summaryRes = await fetch(getUrl('class-attendance-logs') + '?' + summaryParams.toString(), {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            credentials: 'same-origin'
+        });
+        const summaryData = await summaryRes.json();
+        if (!summaryRes.ok) throw new Error(summaryData.detail || 'Failed to fetch summary');
+        
+        // Fetch detail table data
+        const detailParams = buildParams('class_logs_export');
+        const detailRes = await fetch(getUrl('class-attendance-logs') + '?' + detailParams.toString(), {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            credentials: 'same-origin'
+        });
+        const detailData = await detailRes.json();
+        if (!detailRes.ok) throw new Error(detailData.detail || 'Failed to fetch detail data');
+        
+        if ((!detailData.results || detailData.results.length === 0) && !summaryData) {
+            showToast('No data to export', 'warning');
+            return;
+        }
+        
+        const filterDate = snapshot.date || new Date().toISOString().split('T')[0];
+        
+        // ==========================================
+        // SHEET 1: Summary Tiles (the cards at top)
+        // ==========================================
+        const summaryWsData = [];
+        summaryWsData.push(['Class Attendance Logs - Summary Tiles Export']);
+        summaryWsData.push(['Date:', filterDate]);
+        summaryWsData.push(['Generated:', new Date().toLocaleString()]);
+        summaryWsData.push([]);
+        
+        // Summary headers
+        const summaryHeaders = ['Tile', 'Count', 'Description'];
+        summaryWsData.push(summaryHeaders);
+        
+        // Define tile order and descriptions matching the UI
+        const tileDefinitions = [
+            { key: 'total', label: 'Total', desc: 'Total centres' },
+            { key: 'in_progress', label: 'In Progress', desc: 'Classes currently in progress' },
+            { key: 'active_ended', label: 'Ended (Not Closed)', desc: 'Classes ended but not closed by teacher' },
+            { key: 'active_ended_no_att', label: 'Not Ended (No Attendance)', desc: 'Classes not ended, no attendance taken' },
+            { key: 'completed', label: 'Completed', desc: 'Classes completed with attendance' },
+            { key: 'completed_no_attendance', label: 'Completed (No Attendance)', desc: 'Classes completed but no attendance marked' },
+            { key: 'cancelled', label: 'Cancelled', desc: 'Classes cancelled' },
+            { key: 'holiday', label: 'Holiday', desc: 'Centres with holiday' },
+            { key: 'teacher_leave', label: 'Teacher Leave', desc: 'Centres with teacher on leave' },
+            { key: 'not_started', label: 'Not Started', desc: 'Classes not yet started' },
+            { key: 'no_class', label: 'Class Not Held', desc: 'No class scheduled for this date' },
+            { key: 'total_students', label: 'Total Students', desc: 'Total enrolled students across centres' },
+            { key: 'total_students_in_class', label: 'Total Students In Class', desc: 'Students present in class sessions' },
+            { key: 'total_present', label: 'Total Present', desc: 'Total present students' },
+            { key: 'total_absent', label: 'Total Absent', desc: 'Total absent students' }
+        ];
+        
+        tileDefinitions.forEach(tile => {
+            const count = summaryData[tile.key] || 0;
+            summaryWsData.push([tile.label, count, tile.desc]);
+        });
+        
+        const summaryWb = XLSX.utils.book_new();
+        const summaryWs = XLSX.utils.aoa_to_sheet(summaryWsData);
+        
+        // Style summary sheet
+        summaryWs['!cols'] = [
+            { wch: 35 }, // Tile
+            { wch: 12 }, // Count
+            { wch: 45 }  // Description
+        ];
+        
+        // Style metadata rows
+        for (let r = 0; r <= 2; r++) {
+            const cellRef = XLSX.utils.encode_cell({ r, c: 0 });
+            if (summaryWs[cellRef]) {
+                summaryWs[cellRef].s = {
+                    font: { bold: true, sz: 12, color: { rgb: '1F2937' } },
+                    fill: { fgColor: { rgb: 'F3F4F6' } }
+                };
+            }
+        }
+        
+        // Style header row (row 4)
+        for (let c = 0; c < summaryHeaders.length; c++) {
+            const cellRef = XLSX.utils.encode_cell({ r: 4, c });
+            if (summaryWs[cellRef]) {
+                summaryWs[cellRef].s = {
+                    font: { bold: true, sz: 11, color: { rgb: 'FFFFFF' } },
+                    fill: { fgColor: { rgb: '2563EB' } },
+                    alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+                    border: {
+                        top: { style: 'thin', color: { rgb: '1E40AF' } },
+                        bottom: { style: 'thin', color: { rgb: '1E40AF' } },
+                        left: { style: 'thin', color: { rgb: '1E40AF' } },
+                        right: { style: 'thin', color: { rgb: '1E40AF' } }
+                    }
+                };
+            }
+        }
+        
+        // Style data rows with tile-specific colors
+        tileDefinitions.forEach((tile, idx) => {
+            const r = 5 + idx; // data starts at row 5
+            const isEven = idx % 2 === 0;
+            const bgColor = isEven ? 'FFFFFF' : 'F9FAFB';
+            
+            for (let c = 0; c < summaryHeaders.length; c++) {
+                const cellRef = XLSX.utils.encode_cell({ r, c });
+                if (summaryWs[cellRef]) {
+                    summaryWs[cellRef].s = {
+                        font: { sz: 10, color: { rgb: '1F2937' } },
+                        fill: { fgColor: { rgb: bgColor } },
+                        alignment: { horizontal: c === 1 ? 'center' : 'left', vertical: 'center', wrapText: true },
+                        border: {
+                            top: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                            bottom: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                            left: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                            right: { style: 'thin', color: { rgb: 'E5E7EB' } }
+                        }
+                    };
+                }
+            }
+            
+            // Color the count cell based on tile type
+            const countCellRef = XLSX.utils.encode_cell({ r, c: 1 });
+            if (summaryWs[countCellRef]) {
+                let countColor = '1F2937';
+                if (['completed', 'total_present'].includes(tile.key)) countColor = '16A34A';
+                else if (['cancelled', 'total_absent'].includes(tile.key)) countColor = 'DC2626';
+                else if (['in_progress', 'active_ended', 'active_ended_no_att'].includes(tile.key)) countColor = '3B82F6';
+                else if (['completed_no_attendance', 'holiday', 'teacher_leave'].includes(tile.key)) countColor = 'F59E0B';
+                else if (['not_started', 'no_class'].includes(tile.key)) countColor = '6B7280';
+                
+                summaryWs[countCellRef].s = {
+                    ...summaryWs[countCellRef].s,
+                    font: { bold: true, sz: 12, color: { rgb: countColor } }
+                };
+            }
+        });
+        
+        summaryWs['!freeze'] = { xSplit: 0, ySplit: 5, topLeftCell: 'A6' };
+        XLSX.utils.book_append_sheet(summaryWb, summaryWs, 'Summary Tiles');
+        
+        // ==========================================
+        // SHEET 2: Detail Table Data
+        // ==========================================
+        if (detailData.results && detailData.results.length > 0) {
+            const detailWsData = [];
+            detailWsData.push(['Class Attendance Logs - Detail Export']);
+            detailWsData.push(['Date:', filterDate]);
+            detailWsData.push(['Generated:', new Date().toLocaleString()]);
+            detailWsData.push(['Total Records:', detailData.results.length]);
+            detailWsData.push([]);
+            
+            const detailHeaders = [
+                'S.No.',
+                'Teacher',
+                'Centre',
+                'Village',
+                'District',
+                'Start Time',
+                'End Time',
+                'Gross Hours',
+                'Present',
+                'Absent',
+                'Location',
+                'Status'
+            ];
+            detailWsData.push(detailHeaders);
+            
+            detailData.results.forEach((log, index) => {
+                const center = log.center || {};
+                const classObj = log.class_obj || {};
+                const statusInfo = log.status_info || {};
+                const statusConfig = STATUS_CONFIG[statusInfo.key] || STATUS_CONFIG.unknown;
+                
+                let startTime = '—';
+                let endTime = '—';
+                if (classObj.started_date) {
+                    const date = new Date(classObj.started_date);
+                    startTime = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) + ' ' + date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
+                }
+                if (classObj.end_date) {
+                    const date = new Date(classObj.end_date);
+                    endTime = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) + ' ' + date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
+                }
+                
+                const teacherName = center.teacher_name || '—';
+                const centerName = center.center_name || '—';
+                const villageName = center.village_name || '—';
+                const districtName = center.district_name || '—';
+                const grossHours = statusInfo.gross_hours ? statusInfo.gross_hours + 'h' : '—';
+                const present = statusInfo.present || 0;
+                const absent = statusInfo.absent || 0;
+                const location = (center.latitude && center.longitude) ? 'Has Coordinates' : 'No Coordinates';
+                const statusLabel = statusConfig.label;
+                
+                detailWsData.push([
+                    index + 1,
+                    teacherName,
+                    centerName,
+                    villageName,
+                    districtName,
+                    startTime,
+                    endTime,
+                    grossHours,
+                    present,
+                    absent,
+                    location,
+                    statusLabel
+                ]);
+            });
+            
+            const detailWs = XLSX.utils.aoa_to_sheet(detailWsData);
+            detailWs['!cols'] = [
+                { wch: 8 }, { wch: 20 }, { wch: 25 }, { wch: 20 }, { wch: 20 },
+                { wch: 22 }, { wch: 22 }, { wch: 12 }, { wch: 10 }, { wch: 10 },
+                { wch: 18 }, { wch: 25 }
+            ];
+            
+            const headerRow = 5;
+            const dataStartRow = headerRow + 1;
+            const dataEndRow = dataStartRow + detailData.results.length - 1;
+            
+            // Style metadata rows
+            for (let r = 0; r <= 3; r++) {
+                const cellRef = XLSX.utils.encode_cell({ r, c: 0 });
+                if (detailWs[cellRef]) {
+                    detailWs[cellRef].s = {
+                        font: { bold: true, sz: 12, color: { rgb: '1F2937' } },
+                        fill: { fgColor: { rgb: 'F3F4F6' } }
+                    };
+                }
+            }
+            
+            // Style header row
+            for (let c = 0; c < detailHeaders.length; c++) {
+                const cellRef = XLSX.utils.encode_cell({ r: headerRow, c });
+                if (detailWs[cellRef]) {
+                    detailWs[cellRef].s = {
+                        font: { bold: true, sz: 11, color: { rgb: 'FFFFFF' } },
+                        fill: { fgColor: { rgb: '2563EB' } },
+                        alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+                        border: {
+                            top: { style: 'thin', color: { rgb: '1E40AF' } },
+                            bottom: { style: 'thin', color: { rgb: '1E40AF' } },
+                            left: { style: 'thin', color: { rgb: '1E40AF' } },
+                            right: { style: 'thin', color: { rgb: '1E40AF' } }
+                        }
+                    };
+                }
+            }
+            
+            // Style data rows
+            for (let r = dataStartRow; r <= dataEndRow; r++) {
+                const isEven = (r - dataStartRow) % 2 === 0;
+                const bgColor = isEven ? 'FFFFFF' : 'F9FAFB';
+                
+                for (let c = 0; c < detailHeaders.length; c++) {
+                    const cellRef = XLSX.utils.encode_cell({ r, c });
+                    if (detailWs[cellRef]) {
+                        detailWs[cellRef].s = {
+                            font: { sz: 10, color: { rgb: '1F2937' } },
+                            fill: { fgColor: { rgb: bgColor } },
+                            alignment: { horizontal: c === 0 || (c >= 8 && c <= 9) ? 'center' : 'left', vertical: 'center', wrapText: true },
+                            border: {
+                                top: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                                bottom: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                                left: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                                right: { style: 'thin', color: { rgb: 'E5E7EB' } }
+                            }
+                        };
+                    }
+                }
+                
+                // Color status column
+                const log = detailData.results[r - dataStartRow];
+                const statusInfo = log.status_info || {};
+                const statusConfig = STATUS_CONFIG[statusInfo.key] || STATUS_CONFIG.unknown;
+                const statusColor = statusConfig.color.replace('#', '').toUpperCase();
+                
+                const statusCellRef = XLSX.utils.encode_cell({ r, c: detailHeaders.length - 1 });
+                if (detailWs[statusCellRef]) {
+                    detailWs[statusCellRef].s = {
+                        ...detailWs[statusCellRef].s,
+                        font: { bold: true, sz: 10, color: { rgb: statusColor } },
+                        fill: { fgColor: { rgb: bgColor } },
+                        alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+                        border: {
+                            top: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                            bottom: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                            left: { style: 'thin', color: { rgb: 'E5E7EB' } },
+                            right: { style: 'thin', color: { rgb: 'E5E7EB' } }
+                        }
+                    };
+                }
+            }
+            
+            detailWs['!freeze'] = { xSplit: 0, ySplit: headerRow + 1, topLeftCell: 'A' + (headerRow + 2) };
+            XLSX.utils.book_append_sheet(summaryWb, detailWs, 'Detail Logs');
+        }
+        
+        // Generate filename and download
+        const filename = `Class_Attendance_Logs_${filterDate.replace(/-/g, '')}_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx`;
+        XLSX.writeFile(summaryWb, filename);
+        
+        const totalSheets = detailData.results && detailData.results.length > 0 ? '2 sheets (Summary Tiles + Detail Logs)' : '1 sheet (Summary Tiles)';
+        showToast(`Exported ${totalSheets} successfully`, 'success');
+    } catch (e) {
+        console.error('Export failed:', e);
+        showToast('Export failed: ' + e.message, 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg><span>Export</span>';
+        }
     }
 }
 

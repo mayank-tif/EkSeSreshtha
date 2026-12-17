@@ -27,7 +27,7 @@
     <div class="card filter-card">
         <div class="card-body">
             <div class="toolbar-row">
-                <!-- Left: free-text search -->
+                <!-- Left: free-text search + centre count -->
                 <div class="toolbar-search">
                     <svg class="toolbar-search-icon" width="16" height="16" viewBox="0 0 24 24"
                          fill="none" stroke="currentColor" stroke-width="2"
@@ -36,17 +36,22 @@
                     </svg>
                     <input type="text" class="form-input" id="centre-search"
                            placeholder="Search centre / teacher / admin...">
+                    <span class="count-badge" id="centre-count">0</span>
                 </div>
 
-                <!-- Right: cascading location filters + date + live count -->
+                <!-- Right: cascading location filters + date range + regional admin filter -->
                 <div class="toolbar-filters">
-                    <input type="date" class="form-input" id="attendance-date"
-                           style="width: 160px;" title="Attendance Date">
+                    <div class="filter-group" style="display: flex; align-items: center; gap: var(--space-2);">
+                        <label class="form-label" style="margin: 0; font-size: var(--text-xs); color: var(--gray-600);">From</label>
+                        <input type="date" class="form-input" id="attendance-start-date" style="width: 140px;" title="Start Date">
+                        <label class="form-label" style="margin: 0; font-size: var(--text-xs); color: var(--gray-600);">To</label>
+                        <input type="date" class="form-input" id="attendance-end-date" style="width: 140px;" title="End Date">
+                    </div>
+                    <select class="form-select" id="filter-regional-admin" title="Regional Admin" style="min-width: 180px;"></select>
                     <select class="form-select" id="filter-district" title="District"></select>
                     <select class="form-select" id="filter-vs" title="Vidhan Sabha"></select>
                     <select class="form-select" id="filter-panchayat" title="Panchayat"></select>
                     <select class="form-select" id="filter-village" title="Village"></select>
-                    <span class="count-badge" id="centre-count">0</span>
                 </div>
             </div>
         </div>

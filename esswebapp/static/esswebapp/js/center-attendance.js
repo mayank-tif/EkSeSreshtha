@@ -25,18 +25,56 @@ const pageSize = AppConfig.pageSize;
 let totalPages = 1;
 let totalCount = 0;
 let isLoading = false;
-let currentAttendanceDate = null;
+let currentStartDate = null;
+let currentEndDate = null;
+let currentRegionalAdminId = null;
 
 /* Initialize once DOM is ready. */
 document.addEventListener('DOMContentLoaded', async () => {
-    // Initialize date picker for attendance date (defaults to today)
-    const dateInput = document.getElementById('attendance-date');
-    if (dateInput) {
-        const today = new Date().toISOString().split('T')[0];
-        dateInput.value = today;
-        currentAttendanceDate = today;
-        dateInput.addEventListener('change', () => {
-            currentAttendanceDate = dateInput.value;
+    // Initialize date pickers for start/end date range
+    // Default: start of month to today
+    const startDateInput = document.getElementById('attendance-start-date');
+    const endDateInput = document.getElementById('attendance-end-date');
+    
+    const today = new Date();
+    const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    
+    // Helper to format date as YYYY-MM-DD in local timezone
+    const formatDate = (d) => {
+        const year = d.getFullYear();
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    };
+    
+    if (startDateInput) {
+        currentStartDate = formatDate(startOfMonth);
+        startDateInput.value = currentStartDate;
+        startDateInput.addEventListener('change', () => {
+            currentStartDate = startDateInput.value;
+            currentPage = 1;
+            loadCentres();
+        });
+    }
+    
+    if (endDateInput) {
+        currentEndDate = formatDate(today);
+        endDateInput.value = currentEndDate;
+        endDateInput.addEventListener('change', () => {
+            currentEndDate = endDateInput.value;
+            currentPage = 1;
+            loadCentres();
+        });
+    }
+
+    // Load Regional Admin dropdown
+    await loadRegionalAdminDropdown();
+    
+    // Regional Admin filter
+    const raFilter = document.getElementById('filter-regional-admin');
+    if (raFilter) {
+        raFilter.addEventListener('change', () => {
+            currentRegionalAdminId = raFilter.value || null;
             currentPage = 1;
             loadCentres();
         });
@@ -109,7 +147,9 @@ async function loadCentres() {
         if (locFilter.vsId) params.set('vidhan_sabha_id', locFilter.vsId);
         if (locFilter.panchayatId) params.set('panchayat_id', locFilter.panchayatId);
         if (locFilter.villageId) params.set('village_id', locFilter.villageId);
-        if (currentAttendanceDate) params.set('date', currentAttendanceDate);
+        if (currentStartDate) params.set('start_date', currentStartDate);
+        if (currentEndDate) params.set('end_date', currentEndDate);
+        if (currentRegionalAdminId) params.set('regional_admin_id', currentRegionalAdminId);
 
         const url = `${getUrl('attendance')}?${params}`;
         const response = await apiFetch(url);
@@ -130,6 +170,23 @@ async function loadCentres() {
     } finally {
         hideGlobalLoader();
         isLoading = false;
+    }
+}
+
+/* Load Regional Admin dropdown - uses existing common.js function */
+async function loadRegionalAdminDropdown() {
+    try {
+        const admins = await fetchRegionalAdminsForDropdown();
+        
+        const select = document.getElementById('filter-regional-admin');
+        if (!select) return;
+        
+        select.innerHTML = '<option value="">All Regional Admins</option>' +
+            admins.map(admin => `
+                <option value="${admin.id}">${escapeHtml(admin.name)}</option>
+            `).join('');
+    } catch (error) {
+        console.error('Failed to load regional admins:', error);
     }
 }
 

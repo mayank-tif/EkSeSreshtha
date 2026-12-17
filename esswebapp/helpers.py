@@ -17,7 +17,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
-from django.db import transaction
+from django.db import transaction, models
 from APIS.models import Center, Teacher, RegionalAdmin, CenterAssignUser, Student, StudentAttendance, User, ActivityLog, ClassActivityLog, ClassModel, Holidays, RegionalAdminPanchayat, RegionalAdminVidhanSabha
 from django.db.models import Count
 
@@ -259,6 +259,9 @@ def _update_center(center_id, center_data, current_user_id):
 
     center.updated_on = datetime.now()
     center.updated_by = current_user_id
+    # Handle Status field (activate/deactivate centre)
+    if 'Status' in center_data:
+        center.status = center_data['Status']
     center.save()
 
     # Sync teacher / regional-admin assignment statuses when changed
@@ -779,38 +782,54 @@ def get_user_accessible_teachers_user_queryset(request):
 # CENTER ATTENDANCE HELPERS
 # ==================================================================
 
-def get_center_attendance_data(center_ids, attendance_date=None):
+def get_center_attendance_data(center_ids, attendance_date=None, start_date=None, end_date=None):
     """
-    Get attendance data for a list of centers on a specific date.
+    Get attendance data for a list of centers.
     
     Uses StudentAttendance records (created by API attendance marking)
     rather than ClassModel records.
     
+    If start_date and end_date are provided, calculates average attendance
+    percentage over the date range.
+    Otherwise, uses attendance_date (defaults to today) for single-day attendance.
+    
     Args:
         center_ids: List of center IDs
-        attendance_date: date object or None (defaults to today)
+        attendance_date: date object or None (defaults to today) - used for single day
+        start_date: date object or str (YYYY-MM-DD) - start of date range for average
+        end_date: date object or str (YYYY-MM-DD) - end of date range for average
     
     Returns:
         dict mapping center_id -> {
             'total_students': int (active students in center),
-            'present_students': int (attendance records for date),
+            'present_students': int (present count for single day or average present per day),
             'attendance_pct': int (percentage),
             'teacher_name': str or None,
             'regional_admin_name': str or None,
         }
     """
-    logger.info(f"WebCenterAttendanceHelper : GetCenterAttendanceData : Started for {len(center_ids)} centers, date={attendance_date}")
+    logger.info(f"WebCenterAttendanceHelper : GetCenterAttendanceData : Started for {len(center_ids)} centers, date={attendance_date}, start={start_date}, end={end_date}")
     
     if not center_ids:
         return {}
-        
-    if attendance_date is None:
-        attendance_date = datetime.now().date()
-    elif isinstance(attendance_date, str):
-        try:
-            attendance_date = datetime.strptime(attendance_date, '%Y-%m-%d').date()
-        except ValueError:
-            attendance_date = datetime.now().date()
+    
+    # Parse dates
+    def parse_date(d):
+        if d is None:
+            return None
+        if isinstance(d, str):
+            try:
+                return datetime.strptime(d, '%Y-%m-%d').date()
+            except ValueError:
+                return None
+        return d
+    
+    attendance_date = parse_date(attendance_date) or datetime.now().date()
+    start_date = parse_date(start_date)
+    end_date = parse_date(end_date) or datetime.now().date()
+    
+    # If date range is provided, use it for average attendance
+    use_date_range = start_date is not None
     
     # 1. Get total enrolled students per center (all students assigned to center, regardless of status)
     student_counts = dict(
@@ -819,27 +838,110 @@ def get_center_attendance_data(center_ids, attendance_date=None):
         .values_list('center_id', 'cnt')
     )
     
-    # 2. Get present student count per center from StudentAttendance
-    # Count DISTINCT enrolled students who were present
-    present_records = StudentAttendance.objects.filter(
-        center_id__in=center_ids,
-        scan_date__date=attendance_date,
-        status=True,
-    ).values('center_id', 'student_id').distinct()
-    
-    # Filter to only count students actually enrolled in each center
-    enrolled_ids_by_center = {}
-    students = Student.objects.filter(center_id__in=center_ids, status=True).values('id', 'center_id')
-    for s in students:
-        enrolled_ids_by_center.setdefault(s['center_id'], set()).add(s['id'])
-    
+    # 2. Get present student counts
     present_counts = {}
-    for r in present_records:
-        c_id = r['center_id']
-        stu_id = r['student_id']
-        if c_id in enrolled_ids_by_center and stu_id in enrolled_ids_by_center[c_id]:
-            present_counts[c_id] = present_counts.get(c_id, 0) + 1
+    
+    if use_date_range:
+        # Calculate average attendance over the date range
+        # Get all working days (exclude holidays) in the date range
+        # For each center, get attendance for each day and average it
         
+        # Get holidays in date range for each center
+        from django.db.models import Q
+        
+        # Academic holidays (apply to all centers)
+        academic_holidays = set()
+        holiday_qs = Holidays.objects.filter(
+            status=True,
+            academic_holiday=True,
+            start_date__date__lte=end_date,
+            end_date__date__gte=start_date
+        ).values_list('start_date__date', 'end_date__date')
+        for h_start, h_end in holiday_qs:
+            current = h_start
+            while current <= h_end:
+                academic_holidays.add(current)
+                current += timedelta(days=1)
+        
+        # Center-specific holidays
+        center_holidays = {}
+        holiday_center_qs = Holidays.objects.filter(
+            status=True,
+            academic_holiday=False,
+            holiday_centers__center_id__in=center_ids,
+            holiday_centers__status=True,
+            start_date__date__lte=end_date,
+            end_date__date__gte=start_date
+        ).values_list('id', 'start_date__date', 'end_date__date', 'holiday_centers__center_id')
+        for h_id, h_start, h_end, c_id in holiday_center_qs:
+            if c_id not in center_holidays:
+                center_holidays[c_id] = set()
+            current = h_start
+            while current <= h_end:
+                center_holidays[c_id].add(current)
+                current += timedelta(days=1)
+        
+        # Get all attendance records in date range for these centers
+        attendance_qs = StudentAttendance.objects.filter(
+            center_id__in=center_ids,
+            scan_date__date__gte=start_date,
+            scan_date__date__lte=end_date,
+            status=True
+        ).values('center_id', 'student_id', 'scan_date__date').distinct()
+        
+        # Filter to only count students actually enrolled in each center
+        enrolled_ids_by_center = {}
+        students = Student.objects.filter(center_id__in=center_ids, status=True).values('id', 'center_id')
+        for s in students:
+            enrolled_ids_by_center.setdefault(s['center_id'], set()).add(s['id'])
+        
+        # Count present days per student per center
+        from collections import defaultdict
+        student_present_days = defaultdict(lambda: defaultdict(set))  # center_id -> student_id -> set of dates
+        
+        for r in attendance_qs:
+            c_id = r['center_id']
+            stu_id = r['student_id']
+            scan_date = r['scan_date__date']
+            if c_id in enrolled_ids_by_center and stu_id in enrolled_ids_by_center[c_id]:
+                student_present_days[c_id][stu_id].add(scan_date)
+        
+        # Calculate average attendance percentage for each center
+        # Working days = total days in range - holidays (academic + center-specific)
+        from datetime import timedelta
+        total_days_in_range = (end_date - start_date).days + 1
+        
+        for center_id in center_ids:
+            # Calculate working days for this center
+            working_days = total_days_in_range - len(academic_holidays)
+            if center_id in center_holidays:
+                working_days -= len(center_holidays[center_id])
+            working_days = max(working_days, 1)  # Avoid division by zero
+            
+            # Average present students per working day
+            total_present = sum(len(dates) for dates in student_present_days[center_id].values())
+            avg_present = total_present / working_days if working_days > 0 else 0
+            present_counts[center_id] = avg_present
+    else:
+        # Single day attendance (existing logic)
+        present_records = StudentAttendance.objects.filter(
+            center_id__in=center_ids,
+            scan_date__date=attendance_date,
+            status=True,
+        ).values('center_id', 'student_id').distinct()
+        
+        # Filter to only count students actually enrolled in each center
+        enrolled_ids_by_center = {}
+        students = Student.objects.filter(center_id__in=center_ids, status=True).values('id', 'center_id')
+        for s in students:
+            enrolled_ids_by_center.setdefault(s['center_id'], set()).add(s['id'])
+        
+        for r in present_records:
+            c_id = r['center_id']
+            stu_id = r['student_id']
+            if c_id in enrolled_ids_by_center and stu_id in enrolled_ids_by_center[c_id]:
+                present_counts[c_id] = present_counts.get(c_id, 0) + 1
+    
     # 3. Get teacher and regional admin names in bulk
     user_ids = []
     centers = Center.objects.filter(id__in=center_ids, status=True).select_related()
@@ -925,12 +1027,17 @@ def get_center_students_attendance(center_id, attendance_date=None):
     ).exists()
     
     # Check for holiday on this date
+    # Holidays don't have center_id directly - they use HolidayCenter junction table
+    # Academic holidays (academic_holiday=True) apply to ALL centers
+    # Center-specific holidays (academic_holiday=False) are linked via HolidayCenter
     holiday = Holidays.objects.filter(
-        center_id=center_id,
         status=True,
         start_date__date__lte=attendance_date,
         end_date__date__gte=attendance_date
-    ).first()
+    ).filter(
+        models.Q(academic_holiday=True) |
+        models.Q(academic_holiday=False, holiday_centers__center_id=center_id, holiday_centers__status=True)
+    ).distinct().first()
     
     is_holiday = False
     holiday_name = None

@@ -553,7 +553,7 @@ class CenterAttendanceView(PermissionRequiredMixin, View):
         return get_user_accessible_centers_queryset(self.request).select_related(
             'district', 'vidhan_sabha', 'panchayat', 'village'
         ).order_by('-created_on')
-    
+
     def _list_centers_attendance_api(self, request):
         log_web_activity(request, 'VIEW', 'Attendance', data=dict(request.GET))
         try:
@@ -568,11 +568,15 @@ class CenterAttendanceView(PermissionRequiredMixin, View):
             panchayat_id = request.GET.get('panchayat_id')
             village_id = request.GET.get('village_id')
             
+            # Regional Admin filter
+            regional_admin_id = request.GET.get('regional_admin_id')
+            
+            # Date range parameters for average attendance
+            start_date = request.GET.get('start_date')
+            end_date = request.GET.get('end_date')
+            
             # Single center filter (for centre detail page)
             center_id = request.GET.get('center_id')
-            
-            # Date parameter for attendance (optional)
-            attendance_date = request.GET.get('date')
             
             queryset = self._get_centers_queryset()
             
@@ -585,6 +589,10 @@ class CenterAttendanceView(PermissionRequiredMixin, View):
                 queryset = queryset.filter(panchayat_id=panchayat_id)
             if village_id:
                 queryset = queryset.filter(village_id=village_id)
+            
+            # Apply regional admin filter
+            if regional_admin_id:
+                queryset = queryset.filter(assigned_regional_admin=regional_admin_id)
             
             # Apply center_id filter if provided
             if center_id:
@@ -610,8 +618,8 @@ class CenterAttendanceView(PermissionRequiredMixin, View):
             centers_page = list(queryset[start:end])
             center_ids = [c.id for c in centers_page]
             
-            # Use single helper function for all attendance data
-            attendance_data = get_center_attendance_data(center_ids, attendance_date)
+            # Use single helper function for all attendance data with date range
+            attendance_data = get_center_attendance_data(center_ids, None, start_date, end_date)
             
             items = [
                 self._serialize_center_attendance(c, attendance_data)
@@ -707,6 +715,8 @@ class ClassAttendanceLogsView(PermissionRequiredMixin, View):
                 return self._get_class_log_detail_api(request)
             if action == 'class_log_summary':
                 return self._get_class_log_summary_api(request)
+            if action == 'class_logs_export':
+                return self._get_class_logs_export_api(request)
             if action == 'holidays_on_date':
                 return self._get_holidays_on_date_api(request)
             if action == 'teacher_leaves_on_date':
@@ -717,6 +727,155 @@ class ClassAttendanceLogsView(PermissionRequiredMixin, View):
             'user': get_user_json(request.web_user),
             'GOOGLE_MAPS_API_KEY': GOOGLE_MAPS_API_KEY
         })
+
+    def post(self, request):
+        """Handle administrator actions for class attendance logs."""
+        action = request.GET.get('action')
+        if action != 'end_class':
+            return JsonResponse({'detail': 'Invalid action'}, status=400)
+
+        role_code = request.web_user.get('role_code')
+        if role_code not in ['SUPER_ADMIN', 'REGIONAL_ADMIN']:
+            return JsonResponse({'detail': 'Only administrators can end classes'}, status=403)
+
+        accessible_center_ids = get_user_accessible_center_ids(request)
+        try:
+            payload = json.loads(request.body or '{}')
+            class_id = int(payload.get('class_id', 0))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return JsonResponse({'detail': 'A valid class_id is required'}, status=400)
+
+        if class_id <= 0:
+            return JsonResponse({'detail': 'A valid class_id is required'}, status=400)
+
+        try:
+            with transaction.atomic():
+                class_obj = ClassModel.objects.select_for_update().select_related(
+                    'center'
+                ).filter(id=class_id, active_status=True).first()
+
+                if not class_obj:
+                    return JsonResponse({'detail': 'Class not found'}, status=404)
+
+                if (
+                    accessible_center_ids is not None
+                    and class_obj.center_id not in accessible_center_ids
+                ):
+                    return JsonResponse(
+                        {'detail': 'You are not authorized to end a class at this centre'},
+                        status=403
+                    )
+
+                if class_obj.status != 1 or class_obj.end_date:
+                    return JsonResponse(
+                        {'detail': 'Only an active class can be ended'},
+                        status=409
+                    )
+
+                attendance_queryset = StudentAttendance.objects.filter(
+                    class_obj_id=class_id,
+                    status=True
+                )
+                if not attendance_queryset.exists():
+                    return JsonResponse(
+                        {'detail': 'Class cannot be ended because no attendance is marked'},
+                        status=409
+                    )
+
+                present_count = attendance_queryset.filter(type=True).count()
+                total_students = class_obj.total_students
+                if total_students is None:
+                    total_students = Student.objects.filter(
+                        center_id=class_obj.center_id,
+                        status=True
+                    ).count()
+                absent_count = max(total_students - present_count, 0)
+                current_time = datetime.now()
+                user_id = request.web_user.get('user_id')
+
+                class_obj.end_date = current_time
+                class_obj.status = 2
+                class_obj.session_closed = True
+                class_obj.present_count = present_count
+                class_obj.absent_count = absent_count
+                class_obj.closed_by_id = user_id
+                class_obj.updated_by = user_id
+                class_obj.updated_on = current_time
+                class_obj.save(update_fields=[
+                    'end_date',
+                    'status',
+                    'session_closed',
+                    'present_count',
+                    'absent_count',
+                    'closed_by',
+                    'updated_by',
+                    'updated_on'
+                ])
+
+                attendance_student_ids = attendance_queryset.values_list(
+                    'student_id', flat=True
+                )
+                Student.objects.filter(
+                    center_id=class_obj.center_id,
+                    id__in=attendance_student_ids
+                ).update(
+                    active_class_status=False,
+                    updated_by=user_id,
+                    updated_on=current_time
+                )
+
+                Center.objects.filter(id=class_obj.center_id).update(
+                    class_status=2,
+                    updated_by=user_id,
+                    updated_on=current_time
+                )
+
+            log_web_activity(
+                request,
+                'END_CLASS',
+                'ClassAttendanceLogs',
+                record_id=class_obj.id,
+                record_name=class_obj.name,
+                data={
+                    'present_count': present_count,
+                    'absent_count': absent_count,
+                    'ended_by_role': role_code
+                }
+            )
+
+            try:
+                admin_user = User.objects.filter(id=user_id).first()
+                ClassActivityLog.objects.create(
+                    user_id=user_id,
+                    user_name=admin_user.name if admin_user else request.web_user.get('name', ''),
+                    user_mobile=admin_user.phone_number if admin_user else '',
+                    user_role=role_code,
+                    center_id=class_obj.center_id,
+                    center_name=class_obj.center.center_name if class_obj.center else '',
+                    center_latitude=class_obj.center.latitude if class_obj.center else None,
+                    center_longitude=class_obj.center.longitude if class_obj.center else None,
+                    class_id=class_obj.id,
+                    class_name=class_obj.name or '',
+                    action='CLASS_ENDED',
+                    status='SUCCESS',
+                    reason='Class ended by administrator from class attendance logs',
+                    attendance_count=present_count,
+                    ip_address=get_client_ip(request),
+                    user_agent=request.META.get('HTTP_USER_AGENT', '')[:500]
+                )
+            except Exception:
+                logger.exception('Failed to write class activity log for class %s', class_id)
+
+            return JsonResponse({
+                'status': True,
+                'message': 'Class ended successfully',
+                'class_id': class_obj.id,
+                'present_count': present_count,
+                'absent_count': absent_count
+            })
+        except Exception as exc:
+            logger.exception('Failed to end class %s from class logs', class_id)
+            return JsonResponse({'detail': str(exc)}, status=500)
     
     def _get_class_logs_queryset(self, request):
         """Get classes with attendance data for the user's accessible centers"""
@@ -784,12 +943,7 @@ class ClassAttendanceLogsView(PermissionRequiredMixin, View):
     
     def _get_class_logs_api(self, request):
         # Log activity at the start - log everything coming from frontend
-        log_web_activity(
-            request=request,
-            action='VIEW',
-            module='ClassAttendanceLogs',
-            data=dict(request.GET)
-        )
+        log_web_activity(request=request,action='VIEW',module='ClassAttendanceLogs',data=dict(request.GET))
         try:
             page = int(request.GET.get('page', 1))
             page_size = int(request.GET.get('page_size', PAGE_SIZE))
@@ -1117,6 +1271,7 @@ class ClassAttendanceLogsView(PermissionRequiredMixin, View):
                 'completed_no_attendance': 0,
                 'cancelled': 0,
                 'holiday': 0,
+                'teacher_leave': 0,
                 'not_started': 0,
                 'no_class': 0,
                 'total_students': 0,
@@ -1190,6 +1345,15 @@ class ClassAttendanceLogsView(PermissionRequiredMixin, View):
                 # Students belonging to centers where a class started on this date
                 if class_on_date:
                     summary['total_students_in_class'] += total_students
+
+                # Check for teacher leaves on this date for this center
+                teacher_leaves = TeacherLeaves.objects.filter(
+                    center_id=center.id,
+                    status=True,
+                    start_date__date__lte=filter_date_obj,
+                    end_date__date__gte=filter_date_obj
+                ).count()
+                summary['teacher_leave'] += teacher_leaves
 
                 summary['total'] += 1
             
@@ -1729,8 +1893,18 @@ class ClassAttendanceLogsView(PermissionRequiredMixin, View):
             try:
                 teacher = User.objects.filter(id=teacher_id).first()
                 teacher_name = teacher.name if teacher else None
-            except:
+            except Exception:
                 pass
+
+        attendance_marked = False
+        if class_obj and class_obj.status == 1 and not class_obj.end_date:
+            attendance_marked = class_obj.attendances.filter(status=True).exists()
+        can_end = bool(
+            class_obj
+            and class_obj.status == 1
+            and not class_obj.end_date
+            and attendance_marked
+        )
         
         return {
             'center': {
@@ -1753,7 +1927,122 @@ class ClassAttendanceLogsView(PermissionRequiredMixin, View):
             } if class_obj else None,
             'status_info': status_info,
             'filter_date': filter_date.isoformat() if filter_date else None,
+            'attendance_marked': attendance_marked,
+            'can_end': can_end,
         }
+
+    def _get_class_logs_export_api(self, request):
+        """Export all class logs data with current filters (no pagination)"""
+        log_web_activity(
+            request=request,
+            action='EXPORT',
+            module='ClassAttendanceLogs',
+            data=dict(request.GET)
+        )
+        try:
+            search = request.GET.get('search', '').strip().lower()
+            filter_date = request.GET.get('date')
+            center_id = request.GET.get('center_id')
+            teacher_id = request.GET.get('teacher_id')
+            regional_admin_id = request.GET.get('regional_admin_id')
+            status_filter = request.GET.get('status')
+            
+            accessible_center_ids = get_user_accessible_center_ids(request)
+            if accessible_center_ids is None:
+                center_queryset = Center.objects.filter(status=True)
+            else:
+                center_queryset = Center.objects.filter(id__in=accessible_center_ids, status=True)
+            
+            if regional_admin_id:
+                try:
+                    center_queryset = center_queryset.filter(assigned_regional_admin=int(regional_admin_id))
+                except (ValueError, TypeError):
+                    pass
+            
+            if center_id:
+                center_queryset = center_queryset.filter(id=center_id)
+            
+            if search:
+                center_queryset = center_queryset.filter(center_name__icontains=search)
+            
+            center_queryset = center_queryset.select_related('district', 'village')
+            
+            class_queryset = ClassModel.objects.filter(
+                center__in=center_queryset,
+                active_status=True,
+                status__in=[1, 2, 3]
+            ).select_related(
+                'center', 'center__district', 'center__village'
+            ).prefetch_related('attendances')
+            
+            if teacher_id:
+                class_queryset = class_queryset.filter(users_id=teacher_id)
+            
+            if filter_date:
+                try:
+                    filter_date_obj = datetime.strptime(filter_date, '%Y-%m-%d').date()
+                except:
+                    filter_date_obj = datetime.now().date()
+            else:
+                filter_date_obj = datetime.now().date()
+            
+            classes = list(class_queryset)
+            centers = list(center_queryset)
+            
+            center_data = []
+            
+            for center in centers:
+                center_all_classes = [c for c in classes if c.center_id == center.id]
+                
+                class_on_date = None
+                for cls in center_all_classes:
+                    if cls.started_date and cls.started_date.date() == filter_date_obj:
+                        class_on_date = cls
+                        break
+                
+                holiday = Holidays.objects.filter(
+                    holiday_centers__center_id=center.id,
+                    holiday_centers__status=True,
+                    status=True,
+                    start_date__date__lte=filter_date_obj,
+                    end_date__date__gte=filter_date_obj
+                ).first()
+                
+                cancelled_for_date = False
+                if class_on_date and class_on_date.cancel_date and class_on_date.cancel_date.date() == filter_date_obj:
+                    cancelled_for_date = True
+                
+                if holiday:
+                    status_info = {'key': 'holiday', 'label': 'Holiday', 'present': 0, 'absent': 0, 'gross_hours': 0}
+                elif cancelled_for_date:
+                    status_info = {'key': 'cancelled', 'label': 'Cancelled', 'present': 0, 'absent': 0, 'gross_hours': 0}
+                elif class_on_date:
+                    status_info = self._get_status_info_for_date(class_on_date, filter_date_obj)
+                else:
+                    if filter_date_obj == datetime.now().date():
+                        status_info = {'key': 'not_started', 'label': 'Class Not Started', 'present': 0, 'absent': 0, 'gross_hours': 0}
+                    else:
+                        status_info = {'key': 'no_class', 'label': 'Class Not Held', 'present': 0, 'absent': 0, 'gross_hours': 0}
+                
+                center_data.append({
+                    'center': center,
+                    'class_obj': class_on_date,
+                    'status_info': status_info,
+                    'filter_date': filter_date_obj
+                })
+            
+            if status_filter:
+                center_data = [cd for cd in center_data if cd['status_info']['key'] == status_filter]
+            
+            center_data.sort(key=lambda x: (x['class_obj'] is None, x['center'].center_name or ''))
+            
+            items = [self._serialize_center_log(cd) for cd in center_data]
+            
+            return JsonResponse({'results': items, 'count': len(items)})
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return JsonResponse({'detail': str(e)}, status=500)
 
     def _get_holidays_on_date_api(self, request):
         """Returns holidays (academic + center-specific) for a given date.
@@ -5761,6 +6050,12 @@ class CenterView(PermissionRequiredMixin, View):
     def put(self, request):
         return self._update_center(request)
     
+    def patch(self, request):
+        action = request.GET.get('action')
+        if action == 'activate':
+            return self._activate_center(request)
+        return JsonResponse({'detail': 'Invalid action'}, status=400)
+    
     def delete(self, request):
         return self._delete_center(request)
     
@@ -5808,12 +6103,19 @@ class CenterView(PermissionRequiredMixin, View):
             location_status = request.GET.get('location_status', '').strip().upper()
             # Regional Admin filter: empty = show all centres.
             regional_admin = request.GET.get('regional_admin', '').strip()
+            # Status filter: empty = show all centres, 'Active' or 'Inactive'
+            status_filter = request.GET.get('status', '').strip()
             
             if location_status in ('VERIFIED', 'PENDING'):
                 queryset = queryset.filter(location_status=location_status)
             
             if regional_admin:
                 queryset = queryset.filter(assigned_regional_admin=regional_admin)
+            
+            if status_filter == 'Active':
+                queryset = queryset.filter(status=True)
+            elif status_filter == 'Inactive':
+                queryset = queryset.filter(status=False)
             
             if search:
                 queryset = queryset.filter(
@@ -6137,6 +6439,9 @@ class CenterView(PermissionRequiredMixin, View):
                 center_data['StartedDate'] = started_date
             if 'class_status' in data and data['class_status'] is not None:
                 center_data['ClassStatus'] = data['class_status']
+            # Handle status field (activate/deactivate centre)
+            if 'status' in data and data['status'] is not None:
+                center_data['Status'] = data['status']
             
             # Call web-app-specific save helper
             center = save_center_web(center_data, request)
@@ -6201,6 +6506,43 @@ class CenterView(PermissionRequiredMixin, View):
             log_web_activity(request, 'DELETE', 'Centre', record_id=center.id, record_name=center_name)
             
             return JsonResponse({'detail': 'Center deactivated successfully'})
+        except Exception as e:
+            return JsonResponse({'detail': str(e)}, status=500)
+    
+    def _activate_center(self, request):
+        """Activate a deactivated centre - only activates the centre, nothing else."""
+        try:
+            center_id = request.GET.get('id')
+            if not center_id:
+                try:
+                    data = json.loads(request.body)
+                    center_id = data.get('id')
+                except:
+                    pass
+            
+            if not center_id:
+                return JsonResponse({'detail': 'Center ID is required'}, status=400)
+            
+            # Check if user has access to this center
+            accessible_center_ids = get_user_accessible_center_ids(request)
+            if accessible_center_ids is not None and int(center_id) not in accessible_center_ids:
+                return JsonResponse({'detail': 'Permission denied'}, status=403)
+            
+            try:
+                center = Center.objects.get(id=center_id, status=False)
+            except Center.DoesNotExist:
+                return JsonResponse({'detail': 'Inactive centre not found'}, status=404)
+            
+            center_name = center.center_name
+            center.status = True
+            center.updated_by = request.web_user.get('user_id')
+            center.updated_on = datetime.now()
+            center.save(update_fields=['status', 'updated_by', 'updated_on'])
+            
+            # Log activity
+            log_web_activity(request, 'ACTIVATE', 'Centre', record_id=center.id, record_name=center_name)
+            
+            return JsonResponse({'detail': 'Center activated successfully'})
         except Exception as e:
             return JsonResponse({'detail': str(e)}, status=500)
 
@@ -6924,11 +7266,13 @@ def send_daily_class_report(target_date=None, recipients=None):
             ('Class Ended', summary_data.get('completed', 0)),
             ('Class Completed (No Attendance)', summary_data.get('completed_no_attendance', 0)),
             ('Class Not Started', summary_data.get('not_started', 0)),
-            ('Class Started But Not Ended', summary_data.get('active_ended', 0)),
         ]
         student_metrics = [
             ('Total Students(All Centers)', summary_data.get('total_students', 0)),
-            ('Total Student (From Class Started Centers)', summary_data.get('total_students_in_class', 0)),
+            (
+                'Total Student (From Class Started Centers)',
+                summary_data.get('total_present', 0) + summary_data.get('total_absent', 0),
+            ),
             ('Total Present (From Class Started Centers)', summary_data.get('total_present', 0)),
             ('Total Absent (From Class Started Centers)', summary_data.get('total_absent', 0)),
         ]

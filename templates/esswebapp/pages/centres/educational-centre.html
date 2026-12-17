@@ -14,10 +14,16 @@
         <h1>Educational Centres</h1>
         <p>Physical locations where classes are held.</p>
     </div>
-    <button class="btn btn-primary" id="add-centre-btn">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        Add Centre
-    </button>
+    <div class="page-header-actions" style="display: flex; gap: 8px; align-items: center;">
+        <button class="btn btn-secondary" id="export-centres-btn" title="Export centres to CSV">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Export
+        </button>
+        <button class="btn btn-primary" id="add-centre-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            Add Centre
+        </button>
+    </div>
 </div>
 
 <!-- Search + table -->
@@ -33,6 +39,14 @@
                 </span>
                 <input type="text" id="centre-search" class="form-input" placeholder="Search centres..." aria-label="Search centres">
             </div>
+            <!-- Status filter: active/inactive -->
+            <select id="centre-status-filter" class="form-select form-select-sm centre-status-filter"
+                    style="width: auto; min-width: 130px; flex: 0 0 auto;"
+                    aria-label="Filter by status" title="Status">
+                <option value="">All Status</option>
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+            </select>
             <!-- Location verification filter: empty = all centres -->
             <select id="centre-location-filter" class="form-select form-select-sm centre-location-filter"
                     style="width: auto; min-width: 130px; flex: 0 0 auto;"
@@ -226,6 +240,7 @@
 
 {% block extra-js %}
     <script src="https://maps.googleapis.com/maps/api/js?key={{ GOOGLE_MAPS_API_KEY }}&libraries=places&callback=initGoogleMaps" async defer></script>
+    <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
     <script src="{% static 'esswebapp/js/educational-centre.js' %}?v=1"></script>
     <script>
         renderShell({
