@@ -15,7 +15,7 @@
         <p>Physical locations where classes are held.</p>
     </div>
     <div class="page-header-actions" style="display: flex; gap: 8px; align-items: center;">
-        <button class="btn btn-secondary" id="export-centres-btn" title="Export centres to CSV">
+        <button class="btn btn-secondary" id="export-centres-btn" title="Export centres to XLSX">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             Export
         </button>
@@ -240,8 +240,8 @@
 
 {% block extra-js %}
     <script src="https://maps.googleapis.com/maps/api/js?key={{ GOOGLE_MAPS_API_KEY }}&libraries=places&callback=initGoogleMaps" async defer></script>
-    <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
-    <script src="{% static 'esswebapp/js/educational-centre.js' %}?v=1"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+    <script src="{% static 'esswebapp/js/educational-centre.js' %}?v=2"></script>
     <script>
         renderShell({
             title: 'Educational Centres',

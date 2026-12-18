@@ -966,8 +966,9 @@ function exportCentres() {
     // Build URL with current filters but no pagination
     const params = new URLSearchParams({
         page: 1,
-        page_size: 200000, // Large page size to get all records (handles future growth)
-        search: state.search
+        page_size: 200000,
+        search: state.search,
+        export: 1
     });
     if (state.locationStatus) params.set('location_status', state.locationStatus);
     if (state.regionalAdminId) params.set('regional_admin', state.regionalAdminId);
@@ -1023,7 +1024,7 @@ function exportCentres() {
         // Style header row
         const headerStyle = {
             font: { bold: true, color: { rgb: 'FFFFFF' }, size: 12 },
-            fill: { fgColor: { rgb: '1E40AF' } }, // Blue header background
+            fill: { patternType: 'solid', fgColor: { rgb: '1E40AF' } },
             alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
             border: {
                 top: { style: 'thin', color: { rgb: 'FFFFFF' } },
@@ -1035,65 +1036,78 @@ function exportCentres() {
 
         const dataStyle = {
             alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
+            fill: { patternType: 'solid', fgColor: { rgb: 'F3F7FC' } },
             border: {
-                top: { style: 'thin', color: { rgb: 'E5E7EB' } },
-                bottom: { style: 'thin', color: { rgb: 'E5E7EB' } },
-                left: { style: 'thin', color: { rgb: 'E5E7EB' } },
-                right: { style: 'thin', color: { rgb: 'E5E7EB' } }
+                bottom: { style: 'thin', color: { rgb: 'D7E1EF' } }
             }
+        };
+
+        const alternateDataStyle = {
+            ...dataStyle,
+            fill: { patternType: 'solid', fgColor: { rgb: 'FFFFFF' } }
         };
 
         const centerAlignStyle = {
             ...dataStyle,
             alignment: { horizontal: 'center', vertical: 'center', wrapText: true }
         };
-
-        const rightAlignStyle = {
-            ...dataStyle,
-            alignment: { horizontal: 'right', vertical: 'center', wrapText: true }
+        const alternateCenterAlignStyle = {
+            ...alternateDataStyle,
+            alignment: { horizontal: 'center', vertical: 'center', wrapText: true }
+        };
+        const activeStyle = {
+            ...centerAlignStyle,
+            font: { bold: true, color: { rgb: '15803D' } },
+            fill: { patternType: 'solid', fgColor: { rgb: 'DCFCE7' } }
+        };
+        const inactiveStyle = {
+            ...alternateCenterAlignStyle,
+            font: { bold: true, color: { rgb: 'B91C1C' } },
+            fill: { patternType: 'solid', fgColor: { rgb: 'FEE2E2' } }
+        };
+        const verifiedStyle = {
+            ...centerAlignStyle,
+            font: { bold: true, color: { rgb: '15803D' } },
+            fill: { patternType: 'solid', fgColor: { rgb: 'DCFCE7' } }
+        };
+        const pendingStyle = {
+            ...alternateCenterAlignStyle,
+            font: { bold: true, color: { rgb: 'B45309' } },
+            fill: { patternType: 'solid', fgColor: { rgb: 'FEF3C7' } }
         };
 
         // Apply header styles
-        const headerRow = 1; // 1-indexed in XLSX
         const colCount = headers.length;
         for (let col = 0; col < colCount; col++) {
-            const cellAddr = XLSX.utils.encode_cell({ r: headerRow - 1, c: col });
-            if (!ws[cellAddr]) ws[cellAddr] = { v: headers[col] };
+            const cellAddr = XLSX.utils.encode_cell({ r: 0, c: col });
             ws[cellAddr].s = headerStyle;
         }
 
-        // Apply data row styles with column-specific formatting
+        // Apply alternating row fills and status colors.
         for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
-            const excelRow = rowIdx + 2; // 1-indexed, +1 for header
+            const excelRow = rowIdx + 1;
+            const isAlternate = rowIdx % 2 === 1;
             for (let col = 0; col < colCount; col++) {
-                const cellAddr = XLSX.utils.encode_cell({ r: excelRow - 1, c: col });
+                const cellAddr = XLSX.utils.encode_cell({ r: excelRow, c: col });
                 if (!ws[cellAddr]) continue;
-                
-                // Column-specific styling
-                let style = dataStyle;
-                if (col === 4) { // Students column (index 4) - center align
-                    style = centerAlignStyle;
-                } else if (col === 5) { // Started column - center align
-                    style = centerAlignStyle;
-                } else if (col === 6 || col === 7) { // Status, Location Status - center align
-                    style = centerAlignStyle;
+
+                let style = isAlternate ? alternateDataStyle : dataStyle;
+                if (col === 4 || col === 5 || col === 6 || col === 7) {
+                    style = isAlternate ? alternateCenterAlignStyle : centerAlignStyle;
                 }
-                
+                if (col === 6) {
+                    style = rows[rowIdx][col] === 'Active' ? activeStyle : inactiveStyle;
+                } else if (col === 7) {
+                    style = rows[rowIdx][col] === 'VERIFIED' ? verifiedStyle : pendingStyle;
+                }
                 ws[cellAddr].s = style;
             }
         }
 
-        // Auto-fit column widths based on content
-        const colWidths = headers.map((header, colIdx) => {
-            let maxWidth = header.length;
-            rows.forEach(row => {
-                const cellValue = String(row[colIdx] || '');
-                maxWidth = Math.max(maxWidth, cellValue.length);
-            });
-            // Add padding and cap at reasonable max
-            return { wch: Math.min(Math.max(maxWidth + 4, header.length + 2), 35) };
-        });
-        ws['!cols'] = colWidths;
+        ws['!cols'] = [
+            { wch: 32 }, { wch: 22 }, { wch: 24 }, { wch: 24 }, { wch: 12 },
+            { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 20 }, { wch: 24 }
+        ];
 
         // Freeze header row
         ws['!freeze'] = { xSplit: 0, ySplit: 1 };

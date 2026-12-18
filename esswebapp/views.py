@@ -6144,7 +6144,43 @@ class CenterView(PermissionRequiredMixin, View):
                     user_ids.append(c.location_verified_by_id)
             name_map = self._get_user_names_map(user_ids)
             student_counts = self._get_student_counts_map([c.id for c in centers_page])
-            
+
+            if request.GET.get('export') == '1':
+                items = [
+                    {
+                        'center_name': center.center_name,
+                        'village_name': center.village.name if center.village else '',
+                        'assigned_regional_admin_name': name_map.get(
+                            center.assigned_regional_admin, 'Unassigned'
+                        ),
+                        'assigned_teacher_name': name_map.get(
+                            center.assigned_teachers, 'Unassigned'
+                        ),
+                        'student_count': student_counts.get(center.id, 0),
+                        'started_date': (
+                            center.started_date.isoformat()
+                            if center.started_date else None
+                        ),
+                        'status': 'Active' if center.status else 'Inactive',
+                        'location_status': center.location_status,
+                        'location_verified_at': (
+                            center.location_verified_at.isoformat()
+                            if center.location_verified_at else None
+                        ),
+                        'location_verified_by_name': name_map.get(
+                            center.location_verified_by_id, ''
+                        ),
+                    }
+                    for center in centers_page
+                ]
+                return JsonResponse({
+                    'results': items,
+                    'count': total,
+                    'page': page,
+                    'page_size': page_size,
+                    'total_pages': total_pages,
+                })
+
             items = [
                 self._serialize_center(c, name_map, student_counts)
                 for c in centers_page
