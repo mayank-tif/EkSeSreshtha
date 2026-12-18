@@ -288,6 +288,10 @@ function closeModal(modal) {
     }
 }
 
+let summaryRenderVersion = 0;
+let summaryRequestVersion = 0;
+let tableRequestVersion = 0;
+
 // ── Init ──────────────────────────────────────────────────────────
 async function init() {
     // Set default date (today)
@@ -297,17 +301,21 @@ async function init() {
     
     state.date = els.date?.value || '';
     
-    await loadRegionalAdminDropdown();
-    await loadCenterDropdown();
-    await loadTeacherDropdown();
-    await fetchAndRender();
-    
-    // Fetch holiday and teacher leave counts for default date
+    bindEvents();
+    setSummaryLoading();
+    setTableLoading();
+
+    const initialLoads = [
+        loadRegionalAdminDropdown(),
+        loadCenterDropdown(),
+        loadTeacherDropdown(),
+        fetchAndRender()
+    ];
+    await Promise.all(initialLoads);
+
     if (state.date) {
         fetchHolidayAndLeaveCounts(state.date);
     }
-    
-    bindEvents();
 }
 
 // Handle case where DOMContentLoaded already fired
@@ -443,6 +451,8 @@ function bindEvents() {
 
 // ── Summary Fetching ──────────────────────────────────────────────
 async function fetchSummary() {
+    const requestVersion = ++summaryRequestVersion;
+    setSummaryLoading();
     try {
         const params = new URLSearchParams({
             action: 'class_log_summary',
@@ -465,32 +475,71 @@ async function fetchSummary() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Failed to fetch summary');
         
-        updateSummary(data);
+        if (requestVersion === summaryRequestVersion) updateSummary(data);
     } catch (e) {
         console.error('Summary fetch failed:', e);
-        // Reset counters on error
-        Object.values(SUMMARY_IDS).forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.textContent = '0';
-        });
+        if (requestVersion === summaryRequestVersion) updateSummary({});
     }
 }
 
-function updateSummary(data) {
+function setSummaryLoading() {
+    summaryRenderVersion++;
     Object.entries(SUMMARY_IDS).forEach(([key, id]) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = data[key] || 0;
+        if (key === 'holiday' || key === 'teacher_leave') return;
+        setSummaryCountLoading(id);
     });
+}
+
+function setSummaryCountLoading(id) {
+    const element = document.getElementById(id);
+    if (!element) return;
+    element.classList.remove('summary-count-loaded');
+    element.classList.add('summary-count-loading');
+    element.setAttribute('aria-label', 'Loading');
+    element.innerHTML = '<span class="summary-loading-balls" aria-hidden="true"><span></span><span></span><span></span></span>';
+}
+
+function setSummaryCountValue(id, value) {
+    const element = document.getElementById(id);
+    if (!element) return;
+    element.textContent = value ?? 0;
+    element.classList.remove('summary-count-loading');
+    element.classList.add('summary-count-loaded');
+    element.removeAttribute('aria-label');
+}
+
+function updateSummary(data) {
+    const version = ++summaryRenderVersion;
+    Object.entries(SUMMARY_IDS).forEach(([key, id], index) => {
+        if (key === 'holiday' || key === 'teacher_leave') return;
+        const element = document.getElementById(id);
+        if (!element) return;
+        window.setTimeout(() => {
+            if (version !== summaryRenderVersion) return;
+            setSummaryCountValue(id, data[key] ?? 0);
+        }, index * 45);
+    });
+}
+
+function setTableLoading() {
+    if (!els.tbody) return;
+    els.tbody.setAttribute('aria-busy', 'true');
+    els.tbody.innerHTML = `
+        <tr>
+            <td colspan="11" class="table-loading-cell">
+                <span class="table-loading-spinner" aria-hidden="true"></span>
+                <span>Loading class logs...</span>
+            </td>
+        </tr>
+    `;
 }
 
 // ── Data Fetching ─────────────────────────────────────────────────
 async function fetchAndRender() {
-    showGlobalLoader();
-    const startTime = Date.now();
+    const requestVersion = ++tableRequestVersion;
+    const summaryPromise = fetchSummary();
+    setTableLoading();
     try {
-        // Fetch summary counts
-        await fetchSummary();
-        
         const params = new URLSearchParams({
             action: 'class_logs',
             page: state.page,
@@ -512,20 +561,23 @@ async function fetchAndRender() {
         
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Failed to fetch');
-        
+        if (requestVersion !== tableRequestVersion) return;
+
         renderTable(data.results);
         updatePagination(data);
     } catch (e) {
         console.error('Fetch failed:', e);
-        showToast('Failed to load class logs', 'error');
-        renderError();
-    } finally {
-        hideGlobalLoader();
+        if (requestVersion === tableRequestVersion) {
+            showToast('Failed to load class logs', 'error');
+            renderError();
+        }
     }
+    await summaryPromise;
 }
 
 function renderTable(logs) {
     if (!els.tbody) return;
+    els.tbody.setAttribute('aria-busy', 'false');
     
     if (!logs || logs.length === 0) {
         els.tbody.innerHTML = `
@@ -731,6 +783,7 @@ function renderPageNumbers() {
 
 function renderError() {
     if (!els.tbody) return;
+    els.tbody.setAttribute('aria-busy', 'false');
     els.tbody.innerHTML = `
         <tr>
             <td colspan="11" class="empty-state" style="color: #dc2626;">
@@ -901,33 +954,29 @@ window.closeStudentDetailModal = function() {
 // ── Holiday & Teacher Leave Detail Functions ──────────────────────
 async function fetchHolidayAndLeaveCounts(date) {
     if (!date) {
-        if (els.holidayCount) els.holidayCount.textContent = '0';
-        if (els.teacherLeaveCount) els.teacherLeaveCount.textContent = '0';
+        setSummaryCountValue('count-holiday', 0);
+        setSummaryCountValue('count-teacher-leave', 0);
         return;
     }
-    
-    console.log('[fetchHolidayAndLeaveCounts] Fetching for date:', date);
-    
+
+    setSummaryCountLoading('count-holiday');
+    setSummaryCountLoading('count-teacher-leave');
     try {
         const holidaysRes = await fetch('/attendance/class-logs/?action=holidays_on_date&date=' + date, {
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
         });
-        console.log('[fetchHolidayAndLeaveCounts] Holidays response status:', holidaysRes.status);
         const holidaysData = await holidaysRes.json();
-        console.log('[fetchHolidayAndLeaveCounts] Holidays data:', holidaysData);
-        if (els.holidayCount) els.holidayCount.textContent = holidaysData.count || 0;
-        
+        setSummaryCountValue('count-holiday', holidaysData.count || 0);
+
         const leavesRes = await fetch('/attendance/class-logs/?action=teacher_leaves_on_date&date=' + date, {
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
         });
-        console.log('[fetchHolidayAndLeaveCounts] Leaves response status:', leavesRes.status);
         const leavesData = await leavesRes.json();
-        console.log('[fetchHolidayAndLeaveCounts] Leaves data:', leavesData);
-        if (els.teacherLeaveCount) els.teacherLeaveCount.textContent = leavesData.count || 0;
+        setSummaryCountValue('count-teacher-leave', leavesData.count || 0);
     } catch (e) {
         console.error('Failed to fetch holiday/leave counts:', e);
-        if (els.holidayCount) els.holidayCount.textContent = '0';
-        if (els.teacherLeaveCount) els.teacherLeaveCount.textContent = '0';
+        setSummaryCountValue('count-holiday', 0);
+        setSummaryCountValue('count-teacher-leave', 0);
     }
 }
 

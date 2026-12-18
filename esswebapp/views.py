@@ -825,7 +825,7 @@ class ClassAttendanceLogsView(PermissionRequiredMixin, View):
                 )
 
                 Center.objects.filter(id=class_obj.center_id).update(
-                    class_status=2,
+                    class_status=False,
                     updated_by=user_id,
                     updated_on=current_time
                 )
